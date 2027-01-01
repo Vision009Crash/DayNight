@@ -6,17 +6,9 @@ using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 
-[BepInPlugin("vision009crash.daynight", "DayNight", "1.0.0")]
-public class Plugin : BaseUnityPlugin
+[BepInPlugin("vision009crash.daynight", "DayNight", "1.1.0")]
+public partial class Plugin : BaseUnityPlugin
 {
-    string[] dayMaps =
-    {
-        "HubSchoolDO", "HubTrainingDO", "HubBerkDO", "HubBerkNewDO", "HubWilderness01DO",
-        "FarmingDO", "OpenOceanDO", "OpenOceanRemoteDO", "OpenOceanVanaheimDO", "HubVanaheimDO",
-        "HubWarlordIslandDO", "HubLookoutDO", "ArmorWingIslandDO", "HubEruptodonIslandDO", "OpenOceanWarlordDO",
-        "HubDragonsEdgeDO", "HubAuctionIslandDO", "BerkDocksDO", "MudrakerIslandDO", "HubDeathsongIslandDO",
-        "TitanIslandDO", "DarkDeepDO", "HubCenoteDO", "HubDragonIslandDO", "HelheimsGateDO"
-    };
     bool newMap;
     bool onDayMap;
     Light[] suns;
@@ -46,6 +38,7 @@ public class Plugin : BaseUnityPlugin
     ConfigEntry<float> dayLength;
     ConfigEntry<float> sunset;
     float hour = 12;
+    int tab;
     static bool show;
     static Rect window = new Rect(300, 690, 260, 0);
 
@@ -57,6 +50,7 @@ public class Plugin : BaseUnityPlugin
         clock = Config.Bind("Clock", "On", true);
         dayLength = Config.Bind("Clock", "Day length in minutes", 20f);
         sunset = Config.Bind("Light", "Sunset strength", 0.4f);
+        LoadSky();
         SceneManager.sceneLoaded += SceneLoaded;
         new Harmony(Info.Metadata.GUID).PatchAll();
         Logger.LogInfo("Ready");
@@ -64,28 +58,39 @@ public class Plugin : BaseUnityPlugin
 
     void SceneLoaded(Scene scene, LoadSceneMode mode)
     {
-        if (dayMaps.Contains(scene.name)) newMap = true;
-        else if (mode == LoadSceneMode.Single)
-        {
-            newMap = false;
-            onDayMap = false;
-            Clean();
-        }
+        bool day = dayMaps.ContainsKey(scene.name);
+        bool dark = nightMaps.ContainsKey(scene.name);
+        // small scenes loaded into the map don't change it
+        if (!day && !dark && mode != LoadSceneMode.Single) return;
+
+        skyMap = day || dark ? scene.name : null;
+        skyShown = false;
+        hidden.Clear();
+        newMap = day;
+        darkWater = false;
+        if (day) return;
+        onDayMap = false;
+        Clean();
     }
 
     void Update()
     {
         if (Input.GetKeyDown(key.Value)) show = !show;
         if (clock.Value) MoveClock();
+        ShowTime();
         // other mods can read the time here
         Shader.SetGlobalFloat("_DayHour", on.Value ? hour : 12);
         Shader.SetGlobalFloat("_DayNight", on.Value ? night : 0);
+        if (skyShown && !SkyWanted()) RemoveSky();
+        DarkWater();
+
         if (!on.Value)
         {
             if (onDayMap) BringBackDay();
             return;
         }
         if (newMap) LearnDay();
+        if (!skyShown && SkyWanted()) PutSky();
         if (!onDayMap) return;
         // warm from 16:00, gone at 20:00, the same in the morning
         float fromNoon = Mathf.Abs(hour - 12);
@@ -103,6 +108,7 @@ public class Plugin : BaseUnityPlugin
         RenderSettings.fogColor = dayFog * tint;
         RenderSettings.ambientLight = dayAmbient * tint;
         if (painted != tint) Paint();
+        if (skyShown) FollowClock();
     }
 
     // painting takes a few milliseconds, so the light changes in small steps
@@ -134,6 +140,7 @@ public class Plugin : BaseUnityPlugin
         CopyGround();
         CopyProbes();
         CopySky();
+        FindWater();
         painted = Color.clear;
     }
 
@@ -155,6 +162,7 @@ public class Plugin : BaseUnityPlugin
         }
         RenderSettings.fogColor = dayFog;
         RenderSettings.ambientLight = dayAmbient;
+        PaintWater(Color.white);
         LightmapSettings.lightmaps = dayLightmaps;
         if (probes != null) LightmapSettings.lightProbes = gameProbes;
         if (sky != null && RenderSettings.skybox == sky) RenderSettings.skybox = daySky;
@@ -199,6 +207,7 @@ public class Plugin : BaseUnityPlugin
     {
         PaintGround();
         PaintProbes();
+        PaintWater(tint);
         if (sky != null) sky.SetColor("_Tint", daySky.GetColor("_Tint") * tint);
         painted = tint;
     }
@@ -254,6 +263,17 @@ public class Plugin : BaseUnityPlugin
     void Draw(int id)
     {
         on.Value = GUILayout.Toggle(on.Value, "Enabled");
+        int picked = GUILayout.Toolbar(tab, new[] { "Time", "Sky" });
+        // the tabs have different heights
+        if (picked != tab) window.height = 0;
+        tab = picked;
+        if (tab == 0) DrawTime();
+        else DrawSky();
+        GUI.DragWindow();
+    }
+
+    void DrawTime()
+    {
         clock.Value = GUILayout.Toggle(clock.Value, "Clock");
         GUILayout.Label("Time: " + (int)hour + ":" + ((int)(hour * 60) % 60).ToString("00"));
         hour = GUILayout.HorizontalSlider(hour, 0, 23.99f);
@@ -263,7 +283,6 @@ public class Plugin : BaseUnityPlugin
         sunset.Value = GUILayout.HorizontalSlider(sunset.Value, 0, 1);
         GUILayout.Label("Night: " + night.ToString("0.00"));
         night = GUILayout.HorizontalSlider(night, 0, 1);
-        GUI.DragWindow();
     }
 }
 
